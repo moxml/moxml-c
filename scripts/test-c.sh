@@ -10,12 +10,18 @@ if [ ! -d "$libdir" ]; then
   libdir="$PWD/target/debug"
 fi
 
-cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/c_api_test.c \
-  -L"$libdir" -lmoxml_c -Wl,-rpath,"$libdir" -o /tmp/moxml-c-api-test
-cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/libxml2_compat_test.c \
-  -L"$libdir" -lmoxml_c -Wl,-rpath,"$libdir" -o /tmp/moxml-libxml2-compat-test
-c++ -std=c++17 -Wall -Wextra -Werror -Iinclude tests/cpp_api_test.cpp \
-  -L"$libdir" -lmoxml_c -Wl,-rpath,"$libdir" -o /tmp/moxml-cpp-api-test
+cc_bin=${CC:-cc}
+cxx_bin=${CXX:-c++}
+extra_cflags=${MOXML_C_EXTRA_CFLAGS:-}
+extra_cxxflags=${MOXML_C_EXTRA_CXXFLAGS:-}
+extra_ldflags=${MOXML_C_EXTRA_LDFLAGS:-}
+
+$cc_bin -std=c11 -Wall -Wextra -Werror -Iinclude $extra_cflags tests/c_api_test.c \
+  -L"$libdir" -lmoxml_c -Wl,-rpath,"$libdir" $extra_ldflags -o /tmp/moxml-c-api-test
+$cc_bin -std=c11 -Wall -Wextra -Werror -Iinclude $extra_cflags tests/libxml2_compat_test.c \
+  -L"$libdir" -lmoxml_c -Wl,-rpath,"$libdir" $extra_ldflags -o /tmp/moxml-libxml2-compat-test
+$cxx_bin -std=c++17 -Wall -Wextra -Werror -Iinclude $extra_cxxflags tests/cpp_api_test.cpp \
+  -L"$libdir" -lmoxml_c -Wl,-rpath,"$libdir" $extra_ldflags -o /tmp/moxml-cpp-api-test
 
 /tmp/moxml-c-api-test
 /tmp/moxml-libxml2-compat-test
