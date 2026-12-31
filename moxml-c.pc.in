@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: moxml-c
+Description: Stable C ABI over the moxml XML processing model
+URL: https://github.com/moxml/moxml-c
+Version: 0.1.0
+Libs: -L${libdir} -lmoxml_c
+Cflags: -I${includedir}
