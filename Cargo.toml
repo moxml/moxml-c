@@ -1,0 +1,21 @@
+[package]
+name = "moxml-c"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+description = "Stable C ABI for the moxml XML processing model"
+license = "MIT"
+repository = "https://github.com/moxml/moxml-c"
+
+[features]
+default = ["libxml2-compat"]
+libxml2-compat = []
+
+[lib]
+name = "moxml_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+moxml = { version = "0.1.23", default-features = false }
+
+[dev-dependencies]
