@@ -72,3 +72,12 @@ To build core-only (no compatibility symbols), use
 `tests/libxml2_compat_test.c` exercises parse/tree traversal, attributes,
 content, XPath nodeset/string/number, tree mutations + serialization, XSD
 validation, HTML parsing, DOCTYPE opt-in, XXE refusal and error reporting.
+
+## Adoption path (ABI v1 decision)
+
+For ABI v1, `moxml-c` is the stable C substrate and libxml2 migration layer for
+C/C++ consumers; it is not yet wired under the Ruby, Python or TypeScript
+bindings, which continue to use their existing FFI/WASM adapters. The
+libxml2-compatible subset is the documented migration path for libxml2/libxslt
+users, alongside direct use of the core `moxml_*` ABI. Adoption evidence for a
+runtime migration is tracked in moxml/moxml-c#1.

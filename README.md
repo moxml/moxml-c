@@ -90,6 +90,7 @@ matrix, safe-default differences and migration steps.
 - TypeScript: [moxml/moxml-ts](https://github.com/moxml/moxml-ts)
 - Conformance suite: [moxml/moxml-testsuite](https://github.com/moxml/moxml-testsuite)
 - Website and guides: https://www.moxml.org/docs/c
+- Adoption path and ABI v1 decision: [docs/libxml2-migration.md](docs/libxml2-migration.md#adoption-path-abi-v1-decision)
 
 ## Team
 
