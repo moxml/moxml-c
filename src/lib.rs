@@ -368,7 +368,7 @@ pub extern "C" fn moxml_last_error_message() -> *const c_char {
     LAST_ERROR.with(|slot| {
         slot.borrow()
             .as_ref()
-            .map_or(b"\0".as_ptr() as *const c_char, |(_, message)| {
+            .map_or(c"".as_ptr(), |(_, message)| {
                 message.as_ptr()
             })
     })
