@@ -32,3 +32,14 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Format check
         run: cargo fmt --check
+      - name: Sanitized C/C++ boundary tests (ASan + UBSan)
+        if: runner.os == 'Linux'
+        env:
+          CC: clang
+          CXX: clang++
+          MOXML_C_EXTRA_CFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+          MOXML_C_EXTRA_CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+          MOXML_C_EXTRA_LDFLAGS: "-fsanitize=address,undefined"
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: bash scripts/test-c.sh
