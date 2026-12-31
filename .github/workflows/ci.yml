@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cargo tests (default features: core ABI + libxml2-compat)
+      - name: "Cargo tests (default features: core ABI + libxml2-compat)"
         run: cargo test
       - name: Core-only build (no compatibility symbols)
         run: cargo test --no-default-features
