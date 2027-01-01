@@ -19,16 +19,25 @@ pub mod libxml2_compat;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_double, c_int};
+use std::io::{Read, Write};
+use std::os::raw::{c_char, c_double, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use moxml::document::{
     Document, Error, HtmlParseMode, HtmlParseOptions, LineEnding, ParserPolicy, SerializeOptions,
 };
+use moxml::extension::{Arity, ExtensionError, ExtensionFunction, ExtensionFunctions};
+use moxml::pipeline::Selector;
 use moxml::xpath::{XPathNode, XPathNodeKind, XPathValue};
 use moxml::xsd::{Schema, SchemaVersion, ValidationError};
-use moxml::xslt::Stylesheet;
+use moxml::xslt::{self, RecordStreamer, SchemaAwareStylesheet, Stylesheet, TransformOptions};
+
+extern "C" {
+    /// Extension-function callbacks return `malloc`-allocated strings;
+    /// moxml-c copies them and frees them with libc `free`.
+    fn free(pointer: *mut c_void);
+}
 
 pub const MOXML_ABI_VERSION: u32 = 1;
 
@@ -102,6 +111,83 @@ pub struct moxml_schema_options {
 pub struct moxml_ns_binding {
     pub prefix: *const c_char,
     pub uri: *const c_char,
+}
+
+/// XSLT extension-function callback. `args` holds `argc` stringified
+/// XPath arguments (owned by moxml-c, valid for the call only). Return
+/// a `malloc`-allocated NUL-terminated string (moxml-c frees it with
+/// libc `free`), or NULL to fail the transform.
+pub type moxml_xslt_function_fn = Option<
+    unsafe extern "C" fn(
+        args: *const *const c_char,
+        argc: usize,
+        user_data: *mut c_void,
+    ) -> *mut c_char,
+>;
+
+#[repr(C)]
+pub struct moxml_xslt_function_def {
+    pub name: *const c_char,
+    /// Inclusive arity bounds; 0..=32 (`max_arity = 32`) means any arity.
+    pub min_arity: usize,
+    pub max_arity: usize,
+    pub function: moxml_xslt_function_fn,
+    pub user_data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct moxml_xslt_options {
+    pub struct_size: usize,
+    pub functions: *const moxml_xslt_function_def,
+    pub function_count: usize,
+}
+
+pub type moxml_xslt_read_fn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        buffer: *mut u8,
+        capacity: usize,
+        bytes_read: *mut usize,
+    ) -> c_int,
+>;
+
+pub type moxml_xslt_write_fn =
+    Option<unsafe extern "C" fn(user_data: *mut c_void, data: *const u8, len: usize) -> c_int>;
+
+#[repr(C)]
+pub struct moxml_xslt_stream_options {
+    pub struct_size: usize,
+    /// Streaming selector subset (for example `//record`); required.
+    pub record_selector: *const c_char,
+    pub separator: *const c_char,
+    pub prolog: *const c_char,
+    pub epilog: *const c_char,
+    /// 0 selects the default bound (32 MiB).
+    pub max_record_bytes: usize,
+    pub omit_xml_declaration: c_int,
+    pub functions: *const moxml_xslt_function_def,
+    pub function_count: usize,
+}
+
+#[repr(C)]
+pub struct moxml_xslt_stream_stats {
+    pub struct_size: usize,
+    pub records: u64,
+    pub bytes_written: u64,
+    pub largest_record_bytes: u64,
+    pub bytes_in: u64,
+    pub peak_buffered_bytes: u64,
+}
+
+#[repr(C)]
+pub struct moxml_xslt_capabilities {
+    pub struct_size: usize,
+    pub transform: c_int,
+    pub params: c_int,
+    pub extension_functions: c_int,
+    pub result_streaming: c_int,
+    pub record_window_streaming: c_int,
+    pub schema_aware: c_int,
 }
 
 pub struct moxml_document {
@@ -275,6 +361,13 @@ fn c_str<'a>(ptr: *const c_char, what: &str) -> Result<&'a str, FfiFailure> {
         .map_err(|_| FfiFailure::new(MOXML_ERR_ENCODING, format!("{what} is not valid UTF-8")))
 }
 
+fn optional_c_str<'a>(ptr: *const c_char, what: &str) -> Result<Option<&'a str>, FfiFailure> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(c_str(ptr, what)?))
+}
+
 fn parse_options(options: *const moxml_parse_options) -> Result<moxml_parse_options, FfiFailure> {
     if options.is_null() {
         return Ok(default_parse_options());
@@ -358,6 +451,46 @@ pub extern "C" fn moxml_schema_options_init(options: *mut moxml_schema_options) 
     }
 }
 
+fn default_xslt_options() -> moxml_xslt_options {
+    moxml_xslt_options {
+        struct_size: std::mem::size_of::<moxml_xslt_options>(),
+        functions: ptr::null(),
+        function_count: 0,
+    }
+}
+
+fn default_xslt_stream_options() -> moxml_xslt_stream_options {
+    moxml_xslt_stream_options {
+        struct_size: std::mem::size_of::<moxml_xslt_stream_options>(),
+        record_selector: ptr::null(),
+        separator: ptr::null(),
+        prolog: ptr::null(),
+        epilog: ptr::null(),
+        max_record_bytes: 0,
+        omit_xml_declaration: 1,
+        functions: ptr::null(),
+        function_count: 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn moxml_xslt_options_init(options: *mut moxml_xslt_options) {
+    if !options.is_null() {
+        unsafe {
+            *options = default_xslt_options();
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn moxml_xslt_stream_options_init(options: *mut moxml_xslt_stream_options) {
+    if !options.is_null() {
+        unsafe {
+            *options = default_xslt_stream_options();
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn moxml_last_error_code() -> c_int {
     LAST_ERROR.with(|slot| slot.borrow().as_ref().map_or(MOXML_OK, |(code, _)| *code))
@@ -368,9 +501,7 @@ pub extern "C" fn moxml_last_error_message() -> *const c_char {
     LAST_ERROR.with(|slot| {
         slot.borrow()
             .as_ref()
-            .map_or(c"".as_ptr(), |(_, message)| {
-                message.as_ptr()
-            })
+            .map_or(c"".as_ptr(), |(_, message)| message.as_ptr())
     })
 }
 
@@ -1209,6 +1340,354 @@ pub unsafe extern "C" fn moxml_stylesheet_apply(
         Ok(Box::into_raw(Box::new(moxml_document { inner: output })))
     });
     result.unwrap_or(ptr::null_mut())
+}
+
+/// Wrapper making a C `user_data` pointer safe to capture in the
+/// `Send + Sync` extension-function closure (the callback is invoked
+/// synchronously inside the transform on the calling thread).
+struct SendPtr(*mut c_void);
+
+unsafe impl Send for SendPtr {}
+unsafe impl Sync for SendPtr {}
+
+impl SendPtr {
+    /// Accessor keeping closure capture on the `Send + Sync` wrapper as
+    /// a whole (Rust 2021 disjoint capture would otherwise capture the
+    /// bare `*mut c_void` field).
+    fn ptr(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+fn xslt_functions_from_raw(
+    functions: *const moxml_xslt_function_def,
+    count: usize,
+) -> Result<ExtensionFunctions, FfiFailure> {
+    if count == 0 {
+        return Ok(ExtensionFunctions::new());
+    }
+    if functions.is_null() {
+        return Err(FfiFailure::arg("functions pointer is null"));
+    }
+    let defs = unsafe { std::slice::from_raw_parts(functions, count) };
+    let mut set = ExtensionFunctions::new();
+    for def in defs {
+        let name = c_str(def.name, "extension function name")?.to_string();
+        let Some(function) = def.function else {
+            return Err(FfiFailure::arg(format!(
+                "extension function `{name}` callback is null"
+            )));
+        };
+        let arity = if def.min_arity == 0 && def.max_arity == 32 {
+            Arity::Any
+        } else {
+            Arity::Range {
+                min: def.min_arity,
+                max: def.max_arity,
+            }
+        };
+        arity
+            .validate()
+            .map_err(|err| FfiFailure::arg(format!("extension function `{name}`: {err}")))?;
+        let user_data = SendPtr(def.user_data);
+        let callback = move |args: &[String]| -> Result<String, ExtensionError> {
+            let c_args: Vec<CString> = args
+                .iter()
+                .map(|arg| CString::new(arg.as_str()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ExtensionError::new("argument contains a NUL byte"))?;
+            let pointers: Vec<*const c_char> = c_args.iter().map(|arg| arg.as_ptr()).collect();
+            let pointer: *const *const c_char = if pointers.is_empty() {
+                ptr::null()
+            } else {
+                pointers.as_ptr()
+            };
+            let returned = unsafe { function(pointer, args.len(), user_data.ptr()) };
+            if returned.is_null() {
+                return Err(ExtensionError::new("callback returned null"));
+            }
+            let text = unsafe { CStr::from_ptr(returned) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { free(returned as *mut c_void) };
+            Ok(text)
+        };
+        let declared = ExtensionFunction::new(name, callback).with_arity(arity);
+        declared
+            .validate()
+            .map_err(|err| FfiFailure::arg(err.to_string()))?;
+        set.insert(declared);
+    }
+    Ok(set)
+}
+
+fn xslt_options_from_raw(
+    options: *const moxml_xslt_options,
+) -> Result<TransformOptions, FfiFailure> {
+    let Some(opts) = (unsafe { options.as_ref() }) else {
+        return Ok(TransformOptions::new());
+    };
+    if opts.struct_size != 0 && opts.struct_size < std::mem::size_of::<moxml_xslt_options>() {
+        return Err(FfiFailure::arg(
+            "moxml_xslt_options.struct_size is smaller than ABI v1",
+        ));
+    }
+    let functions = xslt_functions_from_raw(opts.functions, opts.function_count)?;
+    Ok(TransformOptions::new().with_functions(&functions))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn moxml_stylesheet_apply_string_with_options(
+    stylesheet: *const moxml_stylesheet,
+    document: *const moxml_document,
+    options: *const moxml_xslt_options,
+    error: *mut *mut moxml_error,
+) -> *mut c_char {
+    if !error.is_null() {
+        *error = ptr::null_mut();
+    }
+    let result = ffi_catch(error, || {
+        let stylesheet = stylesheet
+            .as_ref()
+            .ok_or_else(|| FfiFailure::arg("stylesheet pointer is null"))?;
+        let document = document
+            .as_ref()
+            .ok_or_else(|| FfiFailure::arg("document pointer is null"))?;
+        let options = xslt_options_from_raw(options)?;
+        stylesheet
+            .inner
+            .apply_to_string_with_options(&document.inner, &options)
+            .map_err(FfiFailure::from)
+    });
+    match result {
+        Some(value) => ok_string(value, error),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn moxml_stylesheet_apply_with_options(
+    stylesheet: *const moxml_stylesheet,
+    document: *const moxml_document,
+    options: *const moxml_xslt_options,
+    error: *mut *mut moxml_error,
+) -> *mut moxml_document {
+    if !error.is_null() {
+        *error = ptr::null_mut();
+    }
+    let result = ffi_catch(error, || {
+        let stylesheet = stylesheet
+            .as_ref()
+            .ok_or_else(|| FfiFailure::arg("stylesheet pointer is null"))?;
+        let document = document
+            .as_ref()
+            .ok_or_else(|| FfiFailure::arg("document pointer is null"))?;
+        let options = xslt_options_from_raw(options)?;
+        let output = stylesheet
+            .inner
+            .apply_to_with_options(&document.inner, &options)
+            .map_err(FfiFailure::from)?;
+        Ok(Box::into_raw(Box::new(moxml_document { inner: output })))
+    });
+    result.unwrap_or(ptr::null_mut())
+}
+
+/// Schema-aware XSLT placeholder: the current engine has no
+/// schema-aware XSLT API, so this reports unsupported (NULL with
+/// `MOXML_ERR_XSLT`) instead of simulating a transform.
+#[no_mangle]
+pub unsafe extern "C" fn moxml_stylesheet_compile_schema_aware(
+    schema: *const u8,
+    schema_len: usize,
+    xslt: *const u8,
+    len: usize,
+    error: *mut *mut moxml_error,
+) -> *mut moxml_stylesheet {
+    if !error.is_null() {
+        *error = ptr::null_mut();
+    }
+    let result = ffi_catch(error, || {
+        let schema_text = utf8_input(schema, schema_len, "schema")?;
+        let xslt_text = utf8_input(xslt, len, "xslt")?;
+        match SchemaAwareStylesheet::compile(schema_text, xslt_text) {
+            Ok(_) => Err::<*mut moxml_stylesheet, FfiFailure>(FfiFailure::new(
+                MOXML_ERR_XSLT,
+                "schema-aware XSLT is not supported by the current engine",
+            )),
+            Err(err) => Err(FfiFailure::from(err)),
+        }
+    });
+    result.unwrap_or(ptr::null_mut())
+}
+
+fn xslt_status(outcome: Option<c_int>) -> c_int {
+    outcome.unwrap_or_else(|| {
+        let code = moxml_last_error_code();
+        if code != MOXML_OK {
+            code
+        } else {
+            MOXML_ERR_INTERNAL
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn moxml_xslt_get_capabilities(
+    out: *mut moxml_xslt_capabilities,
+    error: *mut *mut moxml_error,
+) -> c_int {
+    if !error.is_null() {
+        *error = ptr::null_mut();
+    }
+    let outcome = ffi_catch(error, || {
+        let out = out
+            .as_mut()
+            .ok_or_else(|| FfiFailure::arg("capabilities out pointer is null"))?;
+        if out.struct_size != 0 && out.struct_size < std::mem::size_of::<moxml_xslt_capabilities>()
+        {
+            return Err(FfiFailure::arg(
+                "moxml_xslt_capabilities.struct_size is smaller than ABI v1",
+            ));
+        }
+        let caps = xslt::capabilities();
+        out.struct_size = std::mem::size_of::<moxml_xslt_capabilities>();
+        out.transform = caps.transform as c_int;
+        out.params = caps.params as c_int;
+        out.extension_functions = caps.extension_functions as c_int;
+        out.result_streaming = caps.result_streaming as c_int;
+        out.record_window_streaming = caps.record_window_streaming as c_int;
+        out.schema_aware = caps.schema_aware as c_int;
+        Ok(MOXML_OK)
+    });
+    xslt_status(outcome)
+}
+
+struct CReader {
+    function: unsafe extern "C" fn(*mut c_void, *mut u8, usize, *mut usize) -> c_int,
+    user_data: *mut c_void,
+}
+
+impl Read for CReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut bytes_read = 0usize;
+        let status = unsafe {
+            (self.function)(self.user_data, buf.as_mut_ptr(), buf.len(), &mut bytes_read)
+        };
+        if status != 0 {
+            return Err(std::io::Error::other(format!(
+                "reader callback failed (status {status})"
+            )));
+        }
+        if bytes_read > buf.len() {
+            return Err(std::io::Error::other(
+                "reader callback reported more bytes than the buffer capacity",
+            ));
+        }
+        Ok(bytes_read)
+    }
+}
+
+struct CWriter {
+    function: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int,
+    user_data: *mut c_void,
+}
+
+impl Write for CWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let status = unsafe { (self.function)(self.user_data, buf.as_ptr(), buf.len()) };
+        if status != 0 {
+            return Err(std::io::Error::other(format!(
+                "writer callback failed (status {status})"
+            )));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn moxml_stylesheet_stream_records(
+    stylesheet: *const moxml_stylesheet,
+    reader: moxml_xslt_read_fn,
+    reader_user_data: *mut c_void,
+    writer: moxml_xslt_write_fn,
+    writer_user_data: *mut c_void,
+    options: *const moxml_xslt_stream_options,
+    stats: *mut moxml_xslt_stream_stats,
+    error: *mut *mut moxml_error,
+) -> c_int {
+    if !error.is_null() {
+        *error = ptr::null_mut();
+    }
+    let outcome = ffi_catch(error, || {
+        let stylesheet = stylesheet
+            .as_ref()
+            .ok_or_else(|| FfiFailure::arg("stylesheet pointer is null"))?;
+        let read_fn = reader.ok_or_else(|| FfiFailure::arg("reader callback is null"))?;
+        let write_fn = writer.ok_or_else(|| FfiFailure::arg("writer callback is null"))?;
+        let opts = options
+            .as_ref()
+            .ok_or_else(|| FfiFailure::arg("stream options pointer is null"))?;
+        if opts.struct_size != 0
+            && opts.struct_size < std::mem::size_of::<moxml_xslt_stream_options>()
+        {
+            return Err(FfiFailure::arg(
+                "moxml_xslt_stream_options.struct_size is smaller than ABI v1",
+            ));
+        }
+        if let Some(out) = stats.as_ref() {
+            if out.struct_size != 0
+                && out.struct_size < std::mem::size_of::<moxml_xslt_stream_stats>()
+            {
+                return Err(FfiFailure::arg(
+                    "moxml_xslt_stream_stats.struct_size is smaller than ABI v1",
+                ));
+            }
+        }
+        let selector_text = c_str(opts.record_selector, "record_selector")?;
+        let selector =
+            Selector::parse(selector_text).map_err(|err| FfiFailure::arg(err.to_string()))?;
+        let functions = xslt_functions_from_raw(opts.functions, opts.function_count)?;
+        let mut streamer = RecordStreamer::new(&stylesheet.inner, selector)
+            .with_functions(&functions)
+            .with_omit_xml_declaration(opts.omit_xml_declaration != 0);
+        if let Some(separator) = optional_c_str(opts.separator, "separator")? {
+            streamer = streamer.with_separator(separator);
+        }
+        if let Some(prolog) = optional_c_str(opts.prolog, "prolog")? {
+            streamer = streamer.with_prolog(prolog);
+        }
+        if let Some(epilog) = optional_c_str(opts.epilog, "epilog")? {
+            streamer = streamer.with_epilog(epilog);
+        }
+        if opts.max_record_bytes > 0 {
+            streamer = streamer.with_max_record_bytes(opts.max_record_bytes);
+        }
+        let mut c_reader = CReader {
+            function: read_fn,
+            user_data: reader_user_data,
+        };
+        let mut c_writer = CWriter {
+            function: write_fn,
+            user_data: writer_user_data,
+        };
+        let result = streamer
+            .run(&mut c_reader, &mut c_writer)
+            .map_err(|err| FfiFailure::new(MOXML_ERR_XSLT, err.to_string()))?;
+        if let Some(out) = stats.as_mut() {
+            out.struct_size = std::mem::size_of::<moxml_xslt_stream_stats>();
+            out.records = result.records;
+            out.bytes_written = result.bytes_written;
+            out.largest_record_bytes = result.largest_record_bytes as u64;
+            out.bytes_in = result.bytes_in;
+            out.peak_buffered_bytes = result.peak_buffered_bytes as u64;
+        }
+        Ok(MOXML_OK)
+    });
+    xslt_status(outcome)
 }
 
 #[cfg(test)]
