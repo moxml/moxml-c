@@ -16,6 +16,9 @@ name = "moxml_c"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-moxml = { version = "0.1.23", default-features = false }
+# Temporary pin to the moxml-rs feature commit (moxml/moxml-rs#112)
+# until the crate release carrying the XSLT extension-function and
+# streaming API is published.
+moxml = { git = "https://github.com/moxml/moxml-rs", rev = "537eb17836d65135fdc0fe8c33d667446b1a3ef2", default-features = false }
 
 [dev-dependencies]

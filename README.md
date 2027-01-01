@@ -49,7 +49,7 @@ scripts/test-c.sh
 | Canonicalization | `moxml_document_canonicalize`, `moxml_document_canonical_digest` (inclusive/exclusive, with comments option) |
 | XPath 1.0 | `moxml_document_xpath` (namespace bindings), result kind/bool/number/string/node accessors, node outer XML |
 | XSD | `moxml_schema_compile` (`auto`/`1.0`/`1.1`), `moxml_schema_validate`, validation accessors + `moxml_validation_to_json` |
-| XSLT | `moxml_stylesheet_compile`, `moxml_stylesheet_apply_string`, `moxml_stylesheet_apply` |
+| XSLT | `moxml_stylesheet_compile`, `moxml_stylesheet_apply_string`, `moxml_stylesheet_apply`; extension functions: `moxml_xslt_options`, `moxml_stylesheet_apply_string_with_options`, `moxml_stylesheet_apply_with_options`; streaming: `moxml_xslt_stream_options`, `moxml_stylesheet_stream_records`; capabilities: `moxml_xslt_get_capabilities`; schema-aware placeholder: `moxml_stylesheet_compile_schema_aware` |
 | Memory | `moxml_string_free`, `moxml_document_free`, `moxml_schema_free`, `moxml_stylesheet_free`, `moxml_xpath_result_free`, `moxml_validation_free` |
 
 All returned `char*` strings are owned by the caller (`moxml_string_free`).
@@ -57,6 +57,54 @@ Error objects returned through `moxml_error**` are owned by the caller
 (`moxml_error_free`); the thread-local message pointer returned by
 `moxml_last_error_message()` is valid until the next moxml call on that
 thread.
+
+## XSLT extension functions, streaming and capabilities (ABI v1 additions)
+
+The XSLT additions are append-only within ABI v1: existing symbols and
+struct layouts are unchanged, and every new options struct starts with
+`struct_size` and has an `_init` helper.
+
+```c
+/* Extension functions, registered for this transform only. */
+moxml_xslt_function_def defs[1] = {
+  { "upper", 1, 1, upper_callback, NULL }
+};
+moxml_xslt_options opts;
+moxml_xslt_options_init(&opts);
+opts.functions = defs;
+opts.function_count = 1;
+
+char *out = moxml_stylesheet_apply_string_with_options(ss, doc, &opts, &err);
+moxml_document *result = moxml_stylesheet_apply_with_options(ss, doc, &opts, &err);
+```
+
+- A callback receives `argc` stringified XPath arguments (node-sets
+  flatten to their string value) and returns a `malloc()`-allocated
+  NUL-terminated string, which moxml frees with `free()`; `NULL` fails
+  the transform with `MOXML_ERR_XSLT`. The Rust layer catches panics;
+  C callbacks must not `longjmp` out.
+- Arity: inclusive `min_arity`..=`max_arity`; the range `0..=32`
+  (`MOXML_XSLT_MAX_ARITY`) means any arity. Names must be an XML
+  NCName or `prefix:local` QName and may not shadow a standard XPath
+  1.0 function. Registration is scoped to the one transform — it never
+  leaks into another transform or document.
+- Record-window streaming: `moxml_stylesheet_stream_records` pulls the
+  source through a reader callback, splits it at elements matching the
+  streaming selector (`moxml_xslt_stream_options.record_selector`, for
+  example `"//record"`; element paths without predicates), transforms
+  each record fragment in bounded memory and writes the results through
+  a writer callback. `max_record_bytes` bounds a record (0 = default
+  32 MiB); `omit_xml_declaration` defaults to 1; `separator`, `prolog`,
+  `epilog` and extension functions are supported. Records must be
+  independently transformable (no whole-document lookahead).
+- `moxml_xslt_get_capabilities` reports `transform`, `params`,
+  `extension_functions`, `result_streaming` (engine-automatic for
+  qualifying stylesheets; there is no caller flag), `record_window_streaming`
+  and `schema_aware` (always 0).
+- Schema-aware XSLT is not supported by the current engine:
+  `moxml_stylesheet_compile_schema_aware` always returns `NULL` with
+  `MOXML_ERR_XSLT` naming the unsupported capability instead of
+  simulating a transform.
 
 ## Libxml2 migration layer
 

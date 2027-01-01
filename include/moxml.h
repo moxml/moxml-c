@@ -194,6 +194,128 @@ moxml_document *moxml_stylesheet_apply(const moxml_stylesheet *stylesheet,
                                        const moxml_document *document,
                                        moxml_error **error);
 
+/*
+ * XSLT extension functions (ABI v1 additive surface).
+ *
+ * A callback receives the stringified XPath arguments (node-sets flatten
+ * to their string value) and returns a malloc()-allocated NUL-terminated
+ * string, which moxml frees with free(); NULL fails the transform with
+ * MOXML_ERR_XSLT. Callbacks are registered for one transform only: they
+ * are installed on the engine document prepared for that call and never
+ * leak into another transform or document. The Rust layer contains a
+ * panic; C callbacks must not longjmp out of the callback.
+ *
+ * Arity: min_arity <= argc <= max_arity (inclusive). The range
+ * 0..=MOXML_XSLT_MAX_ARITY means any arity; names must be an XML NCName
+ * or prefix:local QName and may not shadow a standard XPath 1.0
+ * function.
+ */
+#define MOXML_XSLT_MAX_ARITY 32
+
+typedef char *(*moxml_xslt_function_fn)(const char *const *args,
+                                        size_t argc, void *user_data);
+
+typedef struct {
+  const char *name;
+  size_t min_arity;
+  size_t max_arity;
+  moxml_xslt_function_fn function;
+  void *user_data;
+} moxml_xslt_function_def;
+
+typedef struct {
+  size_t struct_size;
+  const moxml_xslt_function_def *functions;
+  size_t function_count;
+} moxml_xslt_options;
+
+void moxml_xslt_options_init(moxml_xslt_options *options);
+
+char *moxml_stylesheet_apply_string_with_options(
+    const moxml_stylesheet *stylesheet, const moxml_document *document,
+    const moxml_xslt_options *options, moxml_error **error);
+moxml_document *moxml_stylesheet_apply_with_options(
+    const moxml_stylesheet *stylesheet, const moxml_document *document,
+    const moxml_xslt_options *options, moxml_error **error);
+
+/*
+ * Schema-aware XSLT placeholder. The current engine exposes no
+ * schema-aware XSLT API: this always fails with MOXML_ERR_XSLT and a
+ * message naming the unsupported capability (never a simulated result).
+ * See moxml_xslt_get_capabilities().schema_aware.
+ */
+moxml_stylesheet *moxml_stylesheet_compile_schema_aware(
+    const uint8_t *schema, size_t schema_len, const uint8_t *xslt, size_t len,
+    moxml_error **error);
+
+typedef struct {
+  size_t struct_size;
+  int transform;
+  int params;
+  int extension_functions;
+  /* Engine result-tree streaming is automatic for qualifying
+   * stylesheets (no caller flag in the C API). */
+  int result_streaming;
+  /* Record-window streaming through moxml_stylesheet_stream_records. */
+  int record_window_streaming;
+  /* Schema-aware XSLT (always 0 until the engine gains the API). */
+  int schema_aware;
+} moxml_xslt_capabilities;
+
+/* Returns MOXML_OK (0) on success or an error code (also recorded via
+ * moxml_last_error_* and the optional error out-parameter). */
+int moxml_xslt_get_capabilities(moxml_xslt_capabilities *out,
+                                moxml_error **error);
+
+/*
+ * Record-window streaming XSLT (bounded memory; mirrors moxml-ruby's
+ * Moxml::XSLT::RecordStreamer). The source is pulled through the reader
+ * callback, split at elements matching the streaming selector
+ * (documented subset: element paths such as "//record"; no predicates),
+ * and each record fragment is transformed and written through the writer
+ * callback. Records must be independently transformable.
+ *
+ * Reader callback: return 0 on success and set *bytes_read (0 = EOF);
+ * non-zero reports an error. Writer callback: return 0 on success;
+ * non-zero reports an error.
+ */
+typedef int (*moxml_xslt_read_fn)(void *user_data, uint8_t *buffer,
+                                  size_t capacity, size_t *bytes_read);
+typedef int (*moxml_xslt_write_fn)(void *user_data, const uint8_t *data,
+                                   size_t len);
+
+typedef struct {
+  size_t struct_size;
+  /* Streaming selector (for example "//record"); required. */
+  const char *record_selector;
+  const char *separator;
+  const char *prolog;
+  const char *epilog;
+  /* 0 selects the default per-record bound (32 MiB). */
+  size_t max_record_bytes;
+  /* Non-zero (the init default) strips each record's XML declaration. */
+  int omit_xml_declaration;
+  const moxml_xslt_function_def *functions;
+  size_t function_count;
+} moxml_xslt_stream_options;
+
+typedef struct {
+  size_t struct_size;
+  uint64_t records;
+  uint64_t bytes_written;
+  uint64_t largest_record_bytes;
+  uint64_t bytes_in;
+  uint64_t peak_buffered_bytes;
+} moxml_xslt_stream_stats;
+
+void moxml_xslt_stream_options_init(moxml_xslt_stream_options *options);
+
+int moxml_stylesheet_stream_records(
+    const moxml_stylesheet *stylesheet, moxml_xslt_read_fn reader,
+    void *reader_user_data, moxml_xslt_write_fn writer, void *writer_user_data,
+    const moxml_xslt_stream_options *options, moxml_xslt_stream_stats *stats,
+    moxml_error **error);
+
 #ifdef __cplusplus
 }
 #endif
