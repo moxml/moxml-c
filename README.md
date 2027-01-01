@@ -105,6 +105,16 @@ moxml_document *result = moxml_stylesheet_apply_with_options(ss, doc, &opts, &er
   `moxml_stylesheet_compile_schema_aware` always returns `NULL` with
   `MOXML_ERR_XSLT` naming the unsupported capability instead of
   simulating a transform.
+- **Tracking (SOTA 2027)**: this C ABI addition is the moxml-c slice of
+  moxml/moxml-rs#111. The engine-side acceptance items still landing in
+  leptris are leptris/leptris#2693 (transform-scoped extension API:
+  expanded QName + arity, typed values, focus/context/params,
+  xsl:try-catchable errors, extension instructions, Xalan/EXSLT
+  aliases, wasm/native), leptris/leptris#2691 (XSLT 3.0 streaming
+  mode, event/result sink, virtual result-document output) and
+  leptris/leptris#2692 (schema-aware XSLT). Until they land, this ABI
+  wraps the existing string-valued per-transform callbacks and
+  record-window streaming, and reports the rest unsupported.
 
 ## Libxml2 migration layer
 
