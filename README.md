@@ -10,7 +10,7 @@ migration surface and known differences.
 
 ## What it is
 
-- One stable C ABI over the Rust `moxml` engine (`moxml = 0.1.23`).
+- One stable C ABI over the Rust `moxml` engine (`moxml = 0.7.0`).
 - The same processing model as the Ruby, Rust, Python and TypeScript runtimes.
 - ABI version 1: `moxml_abi_version()` returns `MOXML_ABI_VERSION`; every
   options struct starts with `struct_size` for forward-compatible growth.
