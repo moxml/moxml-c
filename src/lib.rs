@@ -31,7 +31,7 @@ use moxml::extension::{Arity, ExtensionError, ExtensionFunction, ExtensionFuncti
 use moxml::pipeline::Selector;
 use moxml::xpath::{XPathNode, XPathNodeKind, XPathValue};
 use moxml::xsd::{Schema, SchemaVersion, ValidationError};
-use moxml::xslt::{self, RecordStreamer, SchemaAwareStylesheet, Stylesheet, TransformOptions};
+use moxml::xslt::{self, RecordStreamer, Stylesheet, TransformOptions};
 
 extern "C" {
     /// Extension-function callbacks return `malloc`-allocated strings;
@@ -250,9 +250,7 @@ impl From<Error> for FfiFailure {
             Error::XPath(_) | Error::Css(_) => MOXML_ERR_XPATH,
             Error::Xslt(_) => MOXML_ERR_XSLT,
             Error::RelaxNg(_) | Error::Schematron(_) => MOXML_ERR_INVALID_CONTENT,
-            Error::Engine(_) | Error::Catalog(_) | Error::XInclude(_) => {
-                MOXML_ERR_INVALID_CONTENT
-            }
+            Error::Engine(_) | Error::Catalog(_) | Error::XInclude(_) => MOXML_ERR_INVALID_CONTENT,
         };
         FfiFailure::new(code, err.to_string())
     }
@@ -1495,9 +1493,10 @@ pub unsafe extern "C" fn moxml_stylesheet_apply_with_options(
     result.unwrap_or(ptr::null_mut())
 }
 
-/// Schema-aware XSLT placeholder: the current engine has no
-/// schema-aware XSLT API, so this reports unsupported (NULL with
-/// `MOXML_ERR_XSLT`) instead of simulating a transform.
+/// Schema-aware XSLT placeholder: the engine reports the capability,
+/// but the C ABI does not export schema-aware compile/apply yet, so
+/// this reports unsupported (NULL with `MOXML_ERR_XSLT`) instead of
+/// simulating a transform.
 #[no_mangle]
 pub unsafe extern "C" fn moxml_stylesheet_compile_schema_aware(
     schema: *const u8,
@@ -1510,15 +1509,12 @@ pub unsafe extern "C" fn moxml_stylesheet_compile_schema_aware(
         *error = ptr::null_mut();
     }
     let result = ffi_catch(error, || {
-        let schema_text = utf8_input(schema, schema_len, "schema")?;
-        let xslt_text = utf8_input(xslt, len, "xslt")?;
-        match SchemaAwareStylesheet::compile(schema_text, xslt_text) {
-            Ok(_) => Err::<*mut moxml_stylesheet, FfiFailure>(FfiFailure::new(
-                MOXML_ERR_XSLT,
-                "schema-aware XSLT is not supported by the current engine",
-            )),
-            Err(err) => Err(FfiFailure::from(err)),
-        }
+        let _schema_text = utf8_input(schema, schema_len, "schema")?;
+        let _xslt_text = utf8_input(xslt, len, "xslt")?;
+        Err::<*mut moxml_stylesheet, FfiFailure>(FfiFailure::new(
+            MOXML_ERR_XSLT,
+            "schema-aware XSLT is not exported by the C ABI yet",
+        ))
     });
     result.unwrap_or(ptr::null_mut())
 }
