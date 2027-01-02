@@ -239,10 +239,11 @@ moxml_document *moxml_stylesheet_apply_with_options(
     const moxml_xslt_options *options, moxml_error **error);
 
 /*
- * Schema-aware XSLT placeholder. The current engine exposes no
- * schema-aware XSLT API: this always fails with MOXML_ERR_XSLT and a
- * message naming the unsupported capability (never a simulated result).
- * See moxml_xslt_get_capabilities().schema_aware.
+ * Schema-aware XSLT placeholder. The moxml 0.7.0 engine reports the
+ * schema-aware capability (moxml_xslt_get_capabilities().schema_aware),
+ * but the C ABI does not export schema-aware compile/apply yet: this
+ * always fails with MOXML_ERR_XSLT and a message naming the unsupported
+ * capability (never a simulated result).
  */
 moxml_stylesheet *moxml_stylesheet_compile_schema_aware(
     const uint8_t *schema, size_t schema_len, const uint8_t *xslt, size_t len,
@@ -258,7 +259,7 @@ typedef struct {
   int result_streaming;
   /* Record-window streaming through moxml_stylesheet_stream_records. */
   int record_window_streaming;
-  /* Schema-aware XSLT (always 0 until the engine gains the API). */
+  /* Engine schema-aware XSLT capability (moxml 0.7.0 reports 1). */
   int schema_aware;
 } moxml_xslt_capabilities;
 

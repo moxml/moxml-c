@@ -100,8 +100,8 @@ moxml_document *result = moxml_stylesheet_apply_with_options(ss, doc, &opts, &er
 - `moxml_xslt_get_capabilities` reports `transform`, `params`,
   `extension_functions`, `result_streaming` (engine-automatic for
   qualifying stylesheets; there is no caller flag), `record_window_streaming`
-  and `schema_aware` (always 0).
-- Schema-aware XSLT is not supported by the current engine:
+  and `schema_aware` (engine capability; moxml 0.7.0 reports 1).
+- The C ABI does not export schema-aware compile/apply yet:
   `moxml_stylesheet_compile_schema_aware` always returns `NULL` with
   `MOXML_ERR_XSLT` naming the unsupported capability instead of
   simulating a transform.

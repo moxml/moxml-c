@@ -278,7 +278,7 @@ static void test_xslt_extension_functions(void) {
   assert(caps.extension_functions == 1);
   assert(caps.result_streaming == 1);
   assert(caps.record_window_streaming == 1);
-  assert(caps.schema_aware == 0);
+  assert(caps.schema_aware == 1);
 
   err = NULL;
   const char *schema = "<xs:schema/>";
