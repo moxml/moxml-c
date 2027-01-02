@@ -250,6 +250,9 @@ impl From<Error> for FfiFailure {
             Error::XPath(_) | Error::Css(_) => MOXML_ERR_XPATH,
             Error::Xslt(_) => MOXML_ERR_XSLT,
             Error::RelaxNg(_) | Error::Schematron(_) => MOXML_ERR_INVALID_CONTENT,
+            Error::Engine(_) | Error::Catalog(_) | Error::XInclude(_) => {
+                MOXML_ERR_INVALID_CONTENT
+            }
         };
         FfiFailure::new(code, err.to_string())
     }
